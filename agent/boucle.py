@@ -1,20 +1,23 @@
 """Boucle de l'agent autonome : Gemini choisit les outils, notre code les exécute."""
 
 import time
+from collections.abc import Callable
+from pathlib import Path
 
 from google.genai import errors, types
 
 from agent.config import MAX_ETAPES, MODELE
 from agent.declarations import DECLARATIONS
 from agent.espace import Espace
+from agent.langages import JAVASCRIPT, Langage, PYTHON
 from agent.llm import client
 from agent.modeles import Etape, Resultat
-from agent.prompts import PROMPT_SYSTEME, PROMPT_UTILISATEUR
+from agent.prompts import construire_prompt_systeme, PROMPT_UTILISATEUR
 
 
-def _config():
+def _config(langage: Langage = PYTHON):
     return types.GenerateContentConfig(
-        system_instruction=PROMPT_SYSTEME,
+        system_instruction=construire_prompt_systeme(langage),
         tools=[types.Tool(function_declarations=DECLARATIONS)],
         # On pilote la boucle nous-mêmes (pour compter les étapes et les afficher).
         automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
@@ -40,6 +43,8 @@ def _executer_outil(espace, nom, args):
     try:
         if nom == "lister_fichiers":
             return {"fichiers": espace.lister()}
+        if nom == "lire_projet":
+            return {"contenu": espace.lire_projet()}
         if nom == "lire_fichier":
             return {"contenu": espace.lire(args["chemin"])}
         if nom == "ecrire_fichier":
@@ -51,6 +56,16 @@ def _executer_outil(espace, nom, args):
         return {"erreur": f"Paramètre manquant : {manquant}"}
     except Exception as erreur:  # noqa: BLE001 - on veut tout renvoyer à l'agent
         return {"erreur": str(erreur)}
+
+
+def _noter(etapes, etape, rappel):
+    """Enregistre une étape et la signale à l'interface (affichage en direct)."""
+    etapes.append(etape)
+    if rappel is not None:
+        try:
+            rappel(etape)
+        except Exception:  # noqa: BLE001 - l'affichage ne doit jamais casser l'agent
+            pass
 
 
 def _texte_pour_trace(sortie):
@@ -69,18 +84,39 @@ def _texte_pour_trace(sortie):
     return str(sortie)
 
 
-def corriger_code(dossier: str) -> Resultat:
-    """Analyse et corrige le code d'un dossier. Retourne un Resultat.
+def corriger_code(
+    dossier: str | Path | dict[str, str],
+    rappel: Callable[[Etape], None] | None = None,
+    langage: Langage | None = PYTHON,
+) -> Resultat:
+    """Analyse et corrige un dossier ou un ensemble de fichiers. Retourne un Resultat.
+
+    rappel : fonction facultative appelée avec chaque Etape dès qu'elle est faite
+    (sert à afficher la progression en direct dans l'interface).
 
     Le succès est décidé par les TESTS (dernier lancer_tests), pas par ce que
     l'agent affirme.
     """
-    espace = Espace.depuis_dossier(dossier)
-    if not espace.fichiers:
-        return Resultat(False, "Aucun fichier Python trouvé dans ce dossier.")
+    espace = (
+        Espace(dossier, langage=langage)
+        if isinstance(dossier, dict)
+        else Espace.depuis_dossier(dossier, langage=langage)
+    )
+    langages = (langage,) if langage is not None else (PYTHON, JAVASCRIPT)
+    extensions_code = {
+        extension for courant in langages for extension in courant.extensions
+    }
+    if not any(
+        Path(nom).suffix.lower() in extensions_code
+        for nom in espace.fichiers
+    ):
+        nom_langage = langage.nom if langage is not None else "Python ou JavaScript"
+        return Resultat(
+            False, f"Aucun fichier {nom_langage} trouvé dans ce projet."
+        )
 
     originaux = dict(espace.fichiers)
-    config = _config()
+    config = _config(langage)
     messages = [types.Content(role="user", parts=[types.Part(text=PROMPT_UTILISATEUR)])]
     etapes = []
     explication = ""
@@ -108,13 +144,13 @@ def corriger_code(dossier: str) -> Resultat:
             args = dict(appel.args or {})
             if appel.name == "terminer":
                 explication = str(args.get("explication", ""))
-                etapes.append(Etape("terminer", args, explication))
+                _noter(etapes, Etape("terminer", args, explication), rappel)
                 termine = True
                 continue
             sortie = _executer_outil(espace, appel.name, args)
             if appel.name == "lancer_tests" and "succes" in sortie:
                 tests_ok = sortie["succes"]
-            etapes.append(Etape(appel.name, args, _texte_pour_trace(sortie)))
+            _noter(etapes, Etape(appel.name, args, _texte_pour_trace(sortie)), rappel)
             retours.append(types.Part.from_function_response(
                 name=appel.name, response={"result": sortie}, id=appel.id))
 
