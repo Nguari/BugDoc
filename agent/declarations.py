@@ -3,7 +3,15 @@
 DECLARATIONS = [
     {
         "name": "lister_fichiers",
-        "description": "Liste les fichiers Python de l'espace de travail.",
+        "description": "Liste les fichiers de code, de test et de contexte du projet.",
+    },
+    {
+        "name": "lire_projet",
+        "description": (
+            "Lit en une fois tous les fichiers du projet (code, tests, configuration "
+            "et documentation). Si le projet est trop volumineux, lis les fichiers "
+            "nécessaires séparément avec lire_fichier."
+        ),
     },
     {
         "name": "lire_fichier",
@@ -13,7 +21,7 @@ DECLARATIONS = [
             "properties": {
                 "chemin": {
                     "type": "string",
-                    "description": "Chemin relatif du fichier, par exemple maximum.py.",
+                    "description": "Chemin relatif d'un fichier de l'espace de travail.",
                 }
             },
             "required": ["chemin"],
@@ -22,15 +30,16 @@ DECLARATIONS = [
     {
         "name": "ecrire_fichier",
         "description": (
-            "Crée ou remplace un fichier .py de l'espace de travail (code corrigé ou "
-            "fichier de tests). Donne toujours le contenu complet du fichier."
+            "Crée ou remplace un fichier de code Python ou JavaScript dans le "
+            "projet (code corrigé ou fichier de tests). Donne toujours le contenu "
+            "complet du fichier."
         ),
         "parameters": {
             "type": "object",
             "properties": {
                 "chemin": {
                     "type": "string",
-                    "description": "Chemin relatif du fichier, par exemple test_maximum.py.",
+                    "description": "Chemin relatif d'un fichier .py, .js, .mjs ou .cjs.",
                 },
                 "contenu": {
                     "type": "string",
@@ -43,8 +52,8 @@ DECLARATIONS = [
     {
         "name": "lancer_tests",
         "description": (
-            "Exécute pytest sur tous les fichiers de l'espace de travail et renvoie "
-            "si les tests passent, avec la sortie complète."
+            "Exécute le testeur du langage analysé et renvoie le résultat avec "
+            "la sortie complète."
         ),
     },
     {
