@@ -30,7 +30,7 @@ DECLARATIONS = [
     {
         "name": "ecrire_fichier",
         "description": (
-            "Crée ou remplace un fichier de code Python ou JavaScript dans le "
+            "Crée ou remplace un fichier de code du langage analysé dans le "
             "projet (code corrigé ou fichier de tests). Donne toujours le contenu "
             "complet du fichier."
         ),
@@ -39,7 +39,10 @@ DECLARATIONS = [
             "properties": {
                 "chemin": {
                     "type": "string",
-                    "description": "Chemin relatif d'un fichier .py, .js, .mjs ou .cjs.",
+                    "description": (
+                        "Chemin relatif d'un fichier de code Python, JavaScript, "
+                        "Java ou PHP."
+                    ),
                 },
                 "contenu": {
                     "type": "string",

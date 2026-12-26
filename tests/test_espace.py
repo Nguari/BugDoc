@@ -1,12 +1,11 @@
 """Tests de l'espace de travail : garde-fous et exécution des tests."""
-import shutil
 import io
 import zipfile
 
 import pytest
 
 from agent.espace import Espace
-from agent.langages import JAVASCRIPT
+from agent.langages import JAVA, JAVASCRIPT, PHP
 
 
 def test_chemin_qui_sort_de_l_espace_est_refuse():
@@ -37,6 +36,18 @@ def test_espace_javascript_n_ecrit_que_les_extensions_du_langage():
 
     with pytest.raises(ValueError, match="JavaScript"):
         espace.ecrire("module.py", "x = 1")
+
+
+@pytest.mark.parametrize(
+    ("langage", "fichier"),
+    [(JAVA, "Main.java"), (PHP, "index.php")],
+)
+def test_espace_java_et_php_peut_lire_et_ecrire_le_code(langage, fichier):
+    espace = Espace({fichier: "source"}, langage=langage)
+
+    espace.ecrire(fichier, "corrigé")
+
+    assert espace.lire(fichier) == "corrigé"
 
 
 def test_fichier_inconnu_donne_un_message_utile():
@@ -70,6 +81,26 @@ def test_espace_javascript_charge_les_js_et_ignore_node_modules(tmp_path):
     )
 
     assert Espace.depuis_dossier(tmp_path, langage=JAVASCRIPT).lister() == ["app.js"]
+
+
+def test_espace_charge_les_sources_java_php_et_leur_configuration(tmp_path):
+    (tmp_path / "Main.java").write_text("class Main {}\n", encoding="utf-8")
+    (tmp_path / "composer.json").write_text("{}\n", encoding="utf-8")
+    (tmp_path / "phpunit.xml").write_text("<phpunit />\n", encoding="utf-8")
+    (tmp_path / "build.gradle").write_text("plugins {}\n", encoding="utf-8")
+    (tmp_path / "index.php").write_text("<?php echo 'ok';\n", encoding="utf-8")
+    (tmp_path / "vendor").mkdir()
+    (tmp_path / "vendor" / "autoload.php").write_text(
+        "<?php // dépendance\n", encoding="utf-8"
+    )
+
+    assert Espace.depuis_dossier(tmp_path, langage=None).lister() == [
+        "Main.java",
+        "build.gradle",
+        "composer.json",
+        "index.php",
+        "phpunit.xml",
+    ]
 
 
 def test_archive_charge_le_projet_mixte_et_son_contexte():
@@ -143,7 +174,7 @@ def test_lire_projet_refuse_un_contexte_trop_volumineux():
 def test_espace_mixte_refuse_d_ecrire_un_fichier_de_contexte():
     espace = Espace(langage=None)
 
-    with pytest.raises(ValueError, match="Python ou JavaScript"):
+    with pytest.raises(ValueError, match="Python, JavaScript, Java et PHP"):
         espace.ecrire("README.md", "texte")
 
 
@@ -157,23 +188,39 @@ def test_javascript_sans_fichier_de_test_n_est_pas_declare_reussi():
     assert "Aucun test JavaScript trouvé" in resultat["sortie"]
 
 
+@pytest.mark.parametrize(
+    ("langage", "fichier", "nom"),
+    [(JAVA, "Main.java", "Java"), (PHP, "index.php", "PHP")],
+)
+def test_tests_java_php_indiquent_que_l_execution_n_est_pas_disponible(
+    langage, fichier, nom
+):
+    resultat = Espace({fichier: "source"}, langage=langage).lancer_tests()
+
+    assert resultat["succes"] is False
+    assert f"tests {nom}" in resultat["sortie"]
+    assert "n'est pas prise en charge" in resultat["sortie"]
+
+
 CODE = "def double(n):\n    return n * 2\n"
 TEST_OK = "from m import double\n\ndef test_double():\n    assert double(2) == 4\n"
 
 
-def test_tests_qui_passent():
+def test_tests_qui_passent(require_python_sandbox):
     resultat = Espace({"m.py": CODE, "test_m.py": TEST_OK}).lancer_tests()
     assert resultat["succes"] is True
 
 
-def test_tests_qui_echouent():
+def test_tests_qui_echouent(require_python_sandbox):
     code_faux = CODE.replace("* 2", "+ 1")
     resultat = Espace({"m.py": code_faux, "test_m.py": TEST_OK}).lancer_tests()
     assert resultat["succes"] is False
     assert "failed" in resultat["sortie"]
 
 
-def test_boucle_infinie_est_coupee_par_le_delai(monkeypatch):
+def test_boucle_infinie_est_coupee_par_le_delai(
+    monkeypatch, require_python_sandbox
+):
     monkeypatch.setattr("agent.espace.DELAI_TESTS", 2)
     boucle = "def double(n):\n    while True:\n        pass\n"
     resultat = Espace({"m.py": boucle, "test_m.py": TEST_OK}).lancer_tests()
@@ -190,8 +237,7 @@ JS_TEST_OK = (
 )
 
 
-@pytest.mark.skipif(shutil.which("node") is None, reason="Node.js requis")
-def test_tests_javascript_qui_passent():
+def test_tests_javascript_qui_passent(require_node_sandbox):
     resultat = Espace(
         {"math.js": JS_MODULE, "math.test.js": JS_TEST_OK},
         langage=JAVASCRIPT,
@@ -200,8 +246,7 @@ def test_tests_javascript_qui_passent():
     assert resultat["succes"] is True
 
 
-@pytest.mark.skipif(shutil.which("node") is None, reason="Node.js requis")
-def test_tests_javascript_qui_echouent():
+def test_tests_javascript_qui_echouent(require_node_sandbox):
     code_faux = JS_MODULE.replace("a + b", "a - b")
     resultat = Espace(
         {"math.js": code_faux, "math.test.js": JS_TEST_OK},
@@ -212,8 +257,7 @@ def test_tests_javascript_qui_echouent():
     assert "not ok" in resultat["sortie"]
 
 
-@pytest.mark.skipif(shutil.which("node") is None, reason="Node.js requis")
-def test_projet_mixte_execute_python_et_javascript():
+def test_projet_mixte_execute_python_et_javascript(require_all_sandboxes):
     fichiers = {
         "py/m.py": CODE,
         "py/test_m.py": TEST_OK,
@@ -228,12 +272,12 @@ def test_projet_mixte_execute_python_et_javascript():
     assert "Tests JavaScript" in resultat["sortie"]
 
 
-def test_erreur_claire_si_node_est_absent(monkeypatch):
-    monkeypatch.setattr("agent.espace.shutil.which", lambda _: None)
+def test_erreur_claire_si_docker_est_absent(monkeypatch):
+    monkeypatch.setattr("agent.outils.shutil.which", lambda _: None)
     resultat = Espace(
         {"math.js": JS_MODULE, "math.test.js": JS_TEST_OK},
         langage=JAVASCRIPT,
     ).lancer_tests()
 
     assert resultat["succes"] is False
-    assert "Node.js est requis" in resultat["sortie"]
+    assert "Docker est requis" in resultat["sortie"]

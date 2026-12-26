@@ -1,6 +1,5 @@
 """Tests de la boucle de l'agent avec un faux Gemini (aucun appel réseau)."""
 import os
-import shutil
 
 os.environ.setdefault("GEMINI_API_KEY", "cle-de-test")  # avant l'import du client
 
@@ -49,7 +48,9 @@ def projet(tmp_path):
     return tmp_path
 
 
-def test_l_agent_corrige_et_les_tests_decident_du_succes(projet, monkeypatch):
+def test_l_agent_corrige_et_les_tests_decident_du_succes(
+    projet, monkeypatch, require_python_sandbox
+):
     monkeypatch.setattr(boucle, "client", FauxClient([
         appel("lister_fichiers"),
         appel("lire_fichier", chemin="maximum.py"),
@@ -69,7 +70,9 @@ def test_l_agent_corrige_et_les_tests_decident_du_succes(projet, monkeypatch):
     assert (projet / "maximum.py").read_text(encoding="utf-8") == CODE_BUGGE
 
 
-def test_succes_faux_si_l_agent_affirme_sans_prouver(projet, monkeypatch):
+def test_succes_faux_si_l_agent_affirme_sans_prouver(
+    projet, monkeypatch, require_python_sandbox
+):
     """L'agent dit qu'il a fini sans corriger : les tests échouent, donc pas de succès."""
     monkeypatch.setattr(boucle, "client", FauxClient([
         appel("lancer_tests"),
@@ -114,8 +117,9 @@ def test_outil_lire_projet_fournit_le_contenu_des_fichiers():
     assert "src/app.py" in resultat["contenu"]
 
 
-@pytest.mark.skipif(shutil.which("node") is None, reason="Node.js requis")
-def test_l_agent_corrige_du_javascript_et_lance_node_test(tmp_path, monkeypatch):
+def test_l_agent_corrige_du_javascript_et_lance_node_test(
+    tmp_path, monkeypatch, require_node_sandbox
+):
     code_bugge = (
         "function maximum(nombres) {\n"
         "    let plusGrand = 0;\n"

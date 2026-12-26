@@ -12,6 +12,7 @@ reste identique.
 
 import difflib
 import hashlib
+import html
 import io
 import os
 import time
@@ -24,6 +25,7 @@ import streamlit as st
 from agent.espace import Espace, TAILLE_MAX_ARCHIVE
 from agent.langages import REGISTRE_LANGAGES, detecter_langage
 from agent.modeles import Etape, Resultat
+from agent.uml import LIMITE_DESCRIPTION, TYPES, generer_diagramme
 
 try:
     from agent.boucle import corriger_code
@@ -41,6 +43,15 @@ except ValueError:  # le client Gemini refuse de démarrer sans clé API
 MODE_SIMULATION = os.getenv("BUGDOC_MODE_SIMULATION", "").lower() == "true"
 TAILLE_MAX_OCTETS = TAILLE_MAX_ARCHIVE
 TAILLE_MAX_FICHIER = 200_000
+MODE_CODE = "Corriger du code"
+MODE_UML = "Diagramme UML"
+MODES = [MODE_CODE, MODE_UML]
+MIMES_LANGAGES = {
+    "Python": "text/x-python",
+    "JavaScript": "text/javascript",
+    "Java": "text/x-java-source",
+    "PHP": "application/x-httpd-php",
+}
 EXTENSIONS_ACCEPTEES = tuple(
     sorted(
         extension[1:]
@@ -56,6 +67,15 @@ LIBELLES_OUTILS = {
     "ecrire_fichier": "Écriture d'un fichier",
     "lancer_tests": "Exécution des tests",
     "terminer": "Conclusion",
+}
+
+# Petite icône devant chaque étape du déroulé.
+ICONES_OUTILS = {
+    "lister_fichiers": "📂",
+    "lire_fichier": "📖",
+    "ecrire_fichier": "✏️",
+    "lancer_tests": "🧪",
+    "terminer": "🏁",
 }
 
 # ---------------------------------------------------------------------------
@@ -137,24 +157,83 @@ RESULTATS_FACTICES = {
 }
 
 # ---------------------------------------------------------------------------
-# 3. STYLE (sobre : on garde le thème Streamlit défini dans config.toml)
+# 3. STYLE
+# Les couleurs reprennent le thème de .streamlit/config.toml (vert sarcelle).
+# Attention : le HTML des blocs <div> (en-tête, marque) est écrit sur une seule
+# ligne logique. Y ajouter des lignes vides ou des retraits de 4 espaces ferait
+# afficher le code comme du texte.
 # ---------------------------------------------------------------------------
-STYLE = """
+STYLE_CSS = """
 <style>
 #MainMenu, footer { visibility: hidden; }
-.block-container { padding-top: 2.2rem; max-width: 860px; }
-.bd-titre { font-size: clamp(3rem, 9vw, 4.8rem); font-weight: 800;
-            letter-spacing: -0.03em; margin: 0; line-height: 1.05; }
-.bd-sous-titre { color: #5b6574; font-size: 1.25rem; margin: 0.5rem 0 2rem 0;
-                 max-width: 40rem; }
+.block-container { padding-top: 1.6rem; max-width: 900px; }
+
+/* En-tête de la page */
+.bd-hero { background: linear-gradient(135deg, #0B3B39 0%, #0F5F59 100%);
+           border-radius: 20px; padding: 1.3rem 1.9rem 1.4rem 1.9rem;
+           margin-bottom: 1.3rem; }
+.bd-badge { display: inline-block; background: rgba(255,255,255,0.14);
+            color: #EDF4F3 !important; border-radius: 999px;
+            padding: 0.22rem 0.85rem; font-size: 0.85rem; }
+.bd-titre { color: #FFFFFF !important; font-size: clamp(2.8rem, 8vw, 4.4rem);
+            font-weight: 800; letter-spacing: -0.03em; line-height: 1.05;
+            margin: 0.7rem 0 0 0; }
+.bd-sous-titre { color: #CFE3E0 !important; font-size: 1.15rem;
+                 margin: 0.5rem 0 0 0; max-width: 38rem; }
+.bd-puce-clair { display: inline-block; background: #DDEBE9;
+                 color: #0B3B39 !important; border-radius: 8px;
+                 padding: 0.2rem 0.65rem; font-size: 0.85rem; font-weight: 600;
+                 margin: 0 0.35rem 0.35rem 0; }
+
+/* Barre latérale */
+.bd-marque { display: flex; align-items: center; gap: 0.7rem;
+             margin: 0.2rem 0 1rem 0; }
+.bd-marque-logo { font-size: 2rem; line-height: 1; }
+.bd-marque-nom { font-size: 1.45rem; font-weight: 800; color: #0B3B39;
+                 letter-spacing: -0.02em; line-height: 1.1; }
+.bd-marque-leg { font-size: 0.85rem; color: #5b6574; }
+
+.bd-section { font-size: 0.8rem; font-weight: 700; color: #5b6574;
+              letter-spacing: 0.04em; margin: 1.2rem 0 0.4rem 0; }
+.bd-fichier { background: #F3F8F7; border: 1px solid #DCE9E7;
+              border-radius: 12px; padding: 0.6rem 0.8rem; font-size: 0.9rem;
+              color: #0B3B39; margin-top: 0.8rem; }
+
+/* Composants Streamlit */
+[data-testid="stMetric"] { background: #F3F8F7; border: 1px solid #DCE9E7;
+                           border-radius: 14px; padding: 0.8rem 1rem; }
+[data-testid="stMetricValue"] { color: #0F766E; }
+[data-testid="stFileUploaderDropzone"] { border: 2px dashed #5FA8A0;
+                                         border-radius: 14px;
+                                         background: #F7FBFA; }
+[data-testid="stExpander"] { border-radius: 12px; }
+button[role="tab"] { font-weight: 600; }
+button[kind="primary"], [data-testid="stBaseButton-primary"] {
+    border-radius: 10px; font-weight: 700; padding: 0.55rem 1rem; }
 </style>
-<p class="bd-titre">BugDoc AI</p>
-<p class="bd-sous-titre">Un agent qui trouve les bugs de ton code Python ou JavaScript,
-les corrige et le prouve par des tests.</p>
 """
 
+
+def construire_en_tete():
+    """En-tête compact : nom et phrase d'accroche."""
+    return (
+        '<div class="bd-hero">'
+        '<span class="bd-badge">Hackathon Agents IA ISI 2026</span>'
+        '<div class="bd-titre">BugDoc AI</div>'
+        '<div class="bd-sous-titre">Corrige ton code et prouve-le par des tests, '
+        "ou modélise ton système en diagramme UML.</div>"
+        "</div>"
+    )
+
+
+MARQUE_HTML = (
+    '<div class="bd-marque"><span class="bd-marque-logo">🐞</span>'
+    '<div><div class="bd-marque-nom">BugDoc AI</div>'
+    '<div class="bd-marque-leg">Agent de correction de bugs</div></div></div>'
+)
+
 st.set_page_config(
-    page_title="BugDoc AI - Agent de correction de bugs Python et JavaScript",
+    page_title="BugDoc AI - Agent de correction de bugs",
     page_icon="🐞",
     layout="centered",
     initial_sidebar_state="expanded",
@@ -164,22 +243,159 @@ st.set_page_config(
 # ---------------------------------------------------------------------------
 # 4. FONCTIONS (une fonction = un rôle précis)
 # ---------------------------------------------------------------------------
-def afficher_barre_laterale():
-    """Explications courtes et mode de fonctionnement."""
-    with st.sidebar:
-        st.subheader("Comment ça marche")
+def reinitialiser():
+    """Efface l'analyse en cours et vide la zone de dépôt (nouvelle clé d'envoi)."""
+    st.session_state["analyse"] = None
+    st.session_state["empreinte"] = None
+    st.session_state["cle_envoi"] = st.session_state.get("cle_envoi", 0) + 1
+
+
+def afficher_resume_analyse(emplacement):
+    """Résumé de la dernière analyse, affiché dans la barre latérale."""
+    analyse = st.session_state.get("analyse")
+    with emplacement.container():
+        st.markdown('<div class="bd-section">Dernière analyse</div>', unsafe_allow_html=True)
+        if analyse is None:
+            st.caption("Aucune analyse pour le moment.")
+            return
+        resultat, _, nom = analyse
+        nb_tests = sum(1 for e in resultat.etapes if e.outil == "lancer_tests")
         st.markdown(
-            "1. Tu déposes un projet ZIP ou un fichier Python/JavaScript.\n"
-            "2. L'agent lit le code, les tests et le contexte du projet.\n"
-            "3. Il corrige, puis relance les tests pour vérifier.\n"
-            "4. Tu relis la correction et tu décides de la garder."
+            ("✅ **Corrigé**" if resultat.succes else "❌ **Non corrigé**")
+            + f"  \n`{Path(nom).name}`"
+            + f"  \n{len(resultat.etapes)} étapes · {nb_tests} exécutions de tests"
         )
-        st.divider()
+
+
+def afficher_resume_diagramme(emplacement):
+    """Résumé du dernier diagramme généré, affiché dans la barre latérale."""
+    diagramme = st.session_state.get("diagramme_uml")
+    with emplacement.container():
+        st.markdown('<div class="bd-section">Dernier diagramme</div>', unsafe_allow_html=True)
+        if not diagramme:
+            st.caption("Aucun diagramme pour le moment.")
+            return
+        st.markdown(
+            f"🧩 **{diagramme['type']}**  \n"
+            f"{len(diagramme['code'].splitlines())} lignes de code Mermaid"
+        )
+
+
+def reinitialiser_diagramme():
+    """Efface le diagramme affiché."""
+    st.session_state["diagramme_uml"] = None
+
+
+def afficher_infos_fichier(emplacement, nom=None, nb_fichiers=0, taille_octets=0):
+    """Fiche du fichier déposé, dans la barre latérale (vide s'il n'y en a pas)."""
+    if nom is None:
+        emplacement.empty()
+        return
+    with emplacement.container():
+        st.markdown('<div class="bd-section">Fichier déposé</div>', unsafe_allow_html=True)
+        st.markdown(
+            f'<div class="bd-fichier">📄 <b>{html.escape(Path(nom).name)}</b><br>'
+            f"{nb_fichiers} fichier(s) retenu(s) · {taille_octets // 1000} Ko</div>",
+            unsafe_allow_html=True,
+        )
+
+
+def afficher_barre_laterale():
+    """Barre latérale : mode, options, fiche du fichier, résumé et explications.
+
+    Retourne le mode choisi et les deux emplacements (fichier déposé, dernier
+    résultat) à mettre à jour pendant que la page principale s'exécute.
+    """
+    with st.sidebar:
+        st.markdown(MARQUE_HTML, unsafe_allow_html=True)
         if MODE_SIMULATION:
             st.warning("Mode simulation : le résultat affiché est un exemple.")
         else:
             st.success("Mode agent : l'analyse est réalisée par l'IA.")
-        st.caption("Tes fichiers ne sont jamais modifiés : l'agent travaille sur une copie.")
+
+        st.markdown('<div class="bd-section">Mode</div>', unsafe_allow_html=True)
+        mode = st.radio(
+            "Mode",
+            MODES,
+            key="mode_app",
+            label_visibility="collapsed",
+            help="Corriger du code Python, JavaScript, Java ou PHP, "
+                 "ou générer un diagramme UML à partir d'une description.",
+        )
+
+        st.markdown('<div class="bd-section">Options</div>', unsafe_allow_html=True)
+        with st.container(border=True):
+            if mode == MODE_CODE:
+                st.toggle(
+                    "Étapes en direct",
+                    value=True,
+                    key="opt_direct",
+                    help="Affiche chaque action de l'agent pendant l'analyse.",
+                )
+                st.toggle(
+                    "Aperçu du code déposé",
+                    value=False,
+                    key="opt_apercu",
+                    help="Affiche le code (ou la liste des fichiers) avant l'analyse.",
+                )
+                st.radio(
+                    "Vue de la correction",
+                    ["Différences", "Fichier complet"],
+                    key="opt_vue",
+                    help="Différences : seulement les lignes modifiées. "
+                         "Fichier complet : le code corrigé en entier.",
+                )
+                st.selectbox(
+                    "Langage d'un projet ZIP",
+                    ["Automatique"] + [langage.nom for langage in REGISTRE_LANGAGES.values()],
+                    key="opt_langage_zip",
+                    help="Pour un fichier seul, le langage est déduit de l'extension.",
+                )
+            else:
+                st.toggle(
+                    "Afficher le code Mermaid",
+                    value=False,
+                    key="opt_mermaid",
+                    help="Affiche le code source du diagramme sous le dessin.",
+                )
+        if mode == MODE_CODE:
+            st.button("Nouvelle analyse", on_click=reinitialiser, width="stretch")
+        else:
+            st.button("Nouveau diagramme", on_click=reinitialiser_diagramme, width="stretch")
+
+        emplacement_fichier = st.empty()
+        emplacement_resume = st.empty()
+
+        st.markdown('<div class="bd-section">Aide</div>', unsafe_allow_html=True)
+        with st.expander("Comment ça marche"):
+            st.markdown(
+                "1. Tu déposes un projet ZIP ou un fichier de code pris en charge.\n"
+                "2. L'agent lit le code, les tests et le contexte du projet.\n"
+                "3. Il corrige, puis relance les tests pour vérifier.\n"
+                "4. Tu relis la correction et tu décides de la garder."
+            )
+        with st.expander("Langages et garde-fous"):
+            st.markdown(
+                "".join(
+                    f'<span class="bd-puce-clair">{html.escape(langage.nom)}</span>'
+                    for langage in REGISTRE_LANGAGES.values()
+                )
+                + '<span class="bd-puce-clair">Projets ZIP</span>',
+                unsafe_allow_html=True,
+            )
+            st.markdown(
+                "- Copie de travail : tes fichiers ne sont jamais modifiés\n"
+                "- Délai maximum pour chaque exécution de tests\n"
+                "- Nombre d'étapes de l'agent limité\n"
+                "- Les tests décident du succès, pas l'IA\n"
+                "- Tu valides la correction avant de la garder"
+            )
+        st.caption("Hackathon Agents IA ISI 2026  \nAlioune · Mouhamed · Jules · Hawo")
+    if mode == MODE_CODE:
+        afficher_resume_analyse(emplacement_resume)
+    else:
+        afficher_resume_diagramme(emplacement_resume)
+    return mode, emplacement_fichier, emplacement_resume
 
 
 def decoder_fichier(donnees_fichier):
@@ -206,15 +422,34 @@ def analyser(
     les fichiers sélectionnés.
     """
     if MODE_SIMULATION:
-        premier_code = next(
-            (
-                chemin
-                for chemin in fichiers
-                if Path(chemin).suffix.lower()
-                in (".py", ".js", ".mjs", ".cjs")
-            ),
-            nom,
+        extensions_simulation = tuple(
+            extension
+            for cle in ("python", "javascript")
+            for extension in REGISTRE_LANGAGES[cle].extensions
         )
+        premier_code = (
+            next(
+                (
+                    chemin
+                    for chemin in fichiers
+                    if Path(chemin).suffix.lower() in extensions_simulation
+                ),
+                None,
+            )
+            if nom.lower().endswith(".zip")
+            else nom
+        )
+        if (
+            premier_code is None
+            or detecter_langage(premier_code).nom not in RESULTATS_FACTICES
+        ):
+            return Resultat(
+                succes=False,
+                explication=(
+                    "Le mode simulation ne propose des exemples que pour "
+                    "Python et JavaScript. Aucun test n'a été exécuté."
+                ),
+            ), fichiers
         langage = detecter_langage(premier_code)
         resultat_factice, _ = RESULTATS_FACTICES[langage.nom]
         for etape in resultat_factice.etapes:
@@ -223,7 +458,13 @@ def analyser(
                 rappel(etape)
         return resultat_factice, fichiers
 
-    langage = None if nom.lower().endswith(".zip") else detecter_langage(nom)
+    if nom.lower().endswith(".zip"):
+        choix = st.session_state.get("opt_langage_zip", "Automatique")
+        langage = next(
+            (l for l in REGISTRE_LANGAGES.values() if l.nom == choix), None
+        )
+    else:
+        langage = detecter_langage(nom)
     if corriger_code is None:
         raise RuntimeError(
             ERREUR_IMPORT or "L'agent est indisponible pour l'analyse réelle."
@@ -253,11 +494,126 @@ def construire_diff(original, corrige, nom):
     return "\n".join(lignes)
 
 
+def afficher_generation_diagramme(emplacement_resume=None):
+    """Formulaire et aperçu du générateur de diagrammes UML."""
+    st.subheader("Modéliser un système en diagramme UML")
+    st.caption(
+        "Choisis un diagramme et décris les éléments, leurs rôles, leurs actions "
+        "et leurs relations."
+    )
+
+    with st.container(border=True):
+        with st.form("formulaire_diagramme_uml"):
+            type_diagramme = st.selectbox(
+                "Type de diagramme",
+                options=list(TYPES),
+                key="type_diagramme_uml",
+            )
+            description = st.text_area(
+                "Description du système à modéliser",
+                key="description_diagramme_uml",
+                max_chars=LIMITE_DESCRIPTION,
+                height=150,
+                placeholder=(
+                    "Ex. Une bibliothèque gère des livres et des membres. "
+                    "Un membre peut emprunter plusieurs livres, puis les rendre."
+                ),
+                help=(
+                    "Précise les acteurs ou entités, leurs données, les actions "
+                    "possibles, les états et les relations. "
+                    f"{LIMITE_DESCRIPTION} caractères maximum."
+                ),
+            )
+            soumis = st.form_submit_button(
+                "Générer le diagramme",
+                key="generer_diagramme_uml",
+                type="primary",
+                width="stretch",
+                disabled=MODE_SIMULATION,
+            )
+
+        if MODE_SIMULATION:
+            st.info(
+                "La génération UML utilise Gemini et est désactivée en mode simulation."
+            )
+
+        if soumis:
+            with st.spinner("Gemini modélise le diagramme..."):
+                resultat = generer_diagramme(
+                    description,
+                    type_diagramme,
+                )
+            if resultat.succes:
+                st.session_state["diagramme_uml"] = {
+                    "type": resultat.type_diagramme,
+                    "code": resultat.code,
+                }
+            else:
+                st.error(resultat.erreur)
+
+        diagramme = st.session_state.get("diagramme_uml")
+        if diagramme:
+            with st.form("formulaire_modification_diagramme_uml"):
+                modification = st.text_area(
+                    "Modification à apporter au diagramme",
+                    key="description_modification_diagramme_uml",
+                    max_chars=LIMITE_DESCRIPTION,
+                    placeholder="Ex. Ajoute une classe Emprunt liée au membre et au livre.",
+                    help=(
+                        "Décris uniquement les changements souhaités. "
+                        "Le diagramme affiché sera fourni à Gemini comme contexte."
+                    ),
+                )
+                modifier = st.form_submit_button(
+                    "Modifier le diagramme",
+                    key="modifier_diagramme_uml",
+                    disabled=MODE_SIMULATION,
+                )
+            if modifier:
+                with st.spinner("Gemini met à jour le diagramme..."):
+                    resultat = generer_diagramme(
+                        modification,
+                        diagramme["type"],
+                        code_precedent=diagramme["code"],
+                    )
+                if resultat.succes:
+                    st.session_state["diagramme_uml"] = {
+                        "type": resultat.type_diagramme,
+                        "code": resultat.code,
+                    }
+                    diagramme = st.session_state["diagramme_uml"]
+                else:
+                    st.error(resultat.erreur)
+
+            st.markdown(f"#### {diagramme['type']}")
+            st.mermaid_chart(
+                diagramme["code"],
+                alt=f"{diagramme['type']} généré à partir de la description.",
+                width="stretch",
+            )
+            if st.session_state.get("opt_mermaid", False):
+                with st.expander("Voir le code Mermaid"):
+                    st.code(diagramme["code"], language="mermaid")
+            st.download_button(
+                "Télécharger le diagramme",
+                data=diagramme["code"],
+                file_name="diagramme-uml.mmd",
+                mime="text/plain",
+                key="telecharger_diagramme_uml",
+            )
+    if emplacement_resume is not None:
+        afficher_resume_diagramme(emplacement_resume)
+
+
 def afficher_etape(numero, etape):
     """Une étape de l'agent : ce qu'il a fait et ce qu'il a obtenu."""
     libelle = LIBELLES_OUTILS.get(etape.outil, etape.outil)
+    icone = ICONES_OUTILS.get(etape.outil, "▪️")
     cible = etape.arguments.get("chemin", "")
-    titre = f"{numero}. {libelle}" + (f" : {cible}" if cible else "")
+    verdict = ""
+    if etape.outil == "lancer_tests" and etape.sortie:
+        verdict = " ✅" if etape.sortie.startswith("Tests réussis") else " ❌"
+    titre = f"{numero}. {icone} {libelle}" + (f" : {cible}" if cible else "") + verdict
     with st.expander(titre):
         st.caption("Ce que l'outil a renvoyé à l'agent")
         sortie = etape.sortie
@@ -276,15 +632,10 @@ def construire_archive(fichiers):
 
 
 def afficher_resultat(resultat, originaux, nom_fichier):
-    """Affiche le résultat : indicateurs, puis trois onglets."""
+    """Affiche le résultat : un bandeau de statut, puis trois onglets."""
     nb_tests = sum(1 for e in resultat.etapes if e.outil == "lancer_tests")
 
     st.header("Résultat de l'analyse")
-    col_statut, col_etapes, col_tests = st.columns(3)
-    col_statut.metric("Statut", "Corrigé" if resultat.succes else "Non corrigé")
-    col_etapes.metric("Étapes de l'agent", len(resultat.etapes))
-    col_tests.metric("Exécutions de tests", nb_tests)
-
     if resultat.succes:
         st.success("Les tests passent avec la correction proposée.")
     else:
@@ -292,6 +643,9 @@ def afficher_resultat(resultat, originaux, nom_fichier):
             "L'agent n'a pas réussi à corriger ce code. Consulte le déroulé "
             "pour voir où il s'est arrêté."
         )
+    st.caption(
+        f"{len(resultat.etapes)} étapes de l'agent · {nb_tests} exécutions de tests"
+    )
 
     onglet_resume, onglet_correction, onglet_deroule = st.tabs(
         ["Explication", "Correction", "Déroulé de l'agent"]
@@ -301,26 +655,26 @@ def afficher_resultat(resultat, originaux, nom_fichier):
         st.write(resultat.explication or "Aucune explication fournie.")
 
     with onglet_correction:
+        vue = st.session_state.get("opt_vue", "Différences")
         if not resultat.code_corrige:
             st.info("L'agent n'a proposé aucune modification.")
         else:
             for nom_corrige, corrige in resultat.code_corrige.items():
                 st.caption(f"Modifications proposées dans {nom_corrige}")
-                diff = construire_diff(
-                    originaux.get(nom_corrige, ""), corrige, nom_corrige
-                )
-                st.code(diff or "Aucune différence.", language="diff")
-                with st.expander(f"Voir {nom_corrige} en entier"):
+                if vue == "Fichier complet":
                     langage = detecter_langage(nom_corrige)
                     st.code(corrige, language=langage.nom.lower())
+                else:
+                    diff = construire_diff(
+                        originaux.get(nom_corrige, ""), corrige, nom_corrige
+                    )
+                    st.code(diff or "Aucune différence.", language="diff")
                 st.download_button(
                     f"Télécharger {Path(nom_corrige).name}",
                     data=corrige,
                     file_name=Path(nom_corrige).name,
-                    mime=(
-                        "text/x-python"
-                        if detecter_langage(nom_corrige).nom == "Python"
-                        else "text/javascript"
+                    mime=MIMES_LANGAGES.get(
+                        detecter_langage(nom_corrige).nom, "text/plain"
                     ),
                     key=f"download-{nom_corrige}",
                 )
@@ -349,11 +703,17 @@ def afficher_resultat(resultat, originaux, nom_fichier):
 # ---------------------------------------------------------------------------
 # 5. PROGRAMME PRINCIPAL
 # ---------------------------------------------------------------------------
-st.markdown(STYLE, unsafe_allow_html=True)
-afficher_barre_laterale()
+st.markdown(STYLE_CSS, unsafe_allow_html=True)
+mode, emplacement_fichier, emplacement_resume = afficher_barre_laterale()
+st.markdown(construire_en_tete(), unsafe_allow_html=True)
 
 if ERREUR_IMPORT and not MODE_SIMULATION:
     st.error(ERREUR_IMPORT)
+    st.stop()
+
+if mode == MODE_UML:
+    afficher_infos_fichier(emplacement_fichier)
+    afficher_generation_diagramme(emplacement_resume)
     st.stop()
 
 # st.session_state = la mémoire de l'application. Streamlit relance tout
@@ -363,20 +723,22 @@ if "empreinte" not in st.session_state:
 if "analyse" not in st.session_state:
     st.session_state["analyse"] = None    # (resultat, original, nom)
 
-st.subheader("Dépose ton projet ou un fichier")
 fichier = st.file_uploader(
-    "Archive ZIP du projet, ou fichier Python/JavaScript",
+    "Dépose un projet ZIP ou un fichier de code",
     type=EXTENSIONS_ACCEPTEES,
+    key=f"envoi-{st.session_state.get('cle_envoi', 0)}",
     help=(
-        "ZIP : code Python/JavaScript, tests, configuration et documentation "
-        "(200 Mo maximum). Ou un fichier de code seul."
+        "ZIP : code Python, JavaScript, Java ou PHP, tests, configuration et "
+        "documentation (200 Mo maximum). Ou un fichier de code seul."
     ),
 )
 
 if fichier is None:
     st.session_state["empreinte"] = None
     st.session_state["analyse"] = None
-    st.info("Dépose un projet ZIP ou un fichier Python/JavaScript à analyser.")
+    afficher_infos_fichier(emplacement_fichier)
+    afficher_resume_analyse(emplacement_resume)
+    st.info("Dépose un projet ZIP ou un fichier de code à analyser.")
     st.stop()
 
 octets = fichier.getvalue()
@@ -423,27 +785,37 @@ empreinte = hashlib.sha256(
 if empreinte != st.session_state["empreinte"]:
     st.session_state["empreinte"] = empreinte
     st.session_state["analyse"] = None
+    afficher_resume_analyse(emplacement_resume)
 
 taille_projet = sum(len(texte.encode("utf-8")) for texte in originaux.values())
-col_nom, col_fichiers, col_taille = st.columns([3, 1, 1])
-col_nom.markdown(f"**Envoi :** `{fichier.name}`")
-col_fichiers.metric("Fichiers retenus", len(originaux))
-col_taille.metric("Taille du projet", f"{taille_projet // 1000} Ko")
+afficher_infos_fichier(emplacement_fichier, fichier.name, len(originaux), taille_projet)
 
-if est_projet:
-    with st.expander("Fichiers inclus dans l'analyse"):
-        st.code("\n".join(sorted(originaux)), language=None)
-else:
-    contenu = next(iter(originaux.values()))
-    with st.expander("Voir le code déposé"):
-        st.code(contenu, language=langage_fichier.nom.lower())
+if st.session_state.get("opt_apercu", False):
+    if est_projet:
+        with st.expander("Fichiers inclus dans l'analyse"):
+            st.code("\n".join(sorted(originaux)), language=None)
+    else:
+        contenu = next(iter(originaux.values()))
+        with st.expander("Voir le code déposé"):
+            st.code(contenu, language=langage_fichier.nom.lower())
 
-if st.button("Analyser le fichier", type="primary", use_container_width=True):
+if st.button(
+    "Analyser le fichier",
+    key="analyser_fichier",
+    type="primary",
+    width="stretch",
+):
     with st.status("L'agent analyse ton code...", expanded=True) as statut:
         st.write("Préparation d'une copie isolée du projet...")
         try:
             resultat, originaux = analyser(
-                fichier.name, originaux, rappel=afficher_etape_en_direct
+                fichier.name,
+                originaux,
+                rappel=(
+                    afficher_etape_en_direct
+                    if st.session_state.get("opt_direct", True)
+                    else None
+                ),
             )
             st.session_state["analyse"] = (resultat, originaux, fichier.name)
             statut.update(label="Analyse terminée", state="complete", expanded=False)
@@ -456,6 +828,7 @@ if st.button("Analyser le fichier", type="primary", use_container_width=True):
             )
             with st.expander("Détails techniques (pour l'équipe)"):
                 st.code(repr(erreur_agent), language=None)
+    afficher_resume_analyse(emplacement_resume)
 
 if st.session_state["analyse"] is not None:
     st.divider()

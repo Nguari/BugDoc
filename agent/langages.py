@@ -13,6 +13,7 @@ _DOSSIERS_IGNORES = frozenset({
     ".idea",
     ".pytest_cache",
     "node_modules",
+    "vendor",
 })
 
 
@@ -22,7 +23,7 @@ class Langage:
     extensions: tuple[str, ...]
     dossiers_ignores: frozenset[str]
     consigne: str
-    testeur: Literal["pytest", "node"] = "pytest"
+    testeur: Literal["pytest", "node", "aucun"] = "pytest"
     motifs_tests: tuple[str, ...] = ()
 
 
@@ -67,7 +68,39 @@ JAVASCRIPT = Langage(
     ),
 )
 
-REGISTRE_LANGAGES = {"python": PYTHON, "javascript": JAVASCRIPT}
+JAVA = Langage(
+    nom="Java",
+    extensions=(".java",),
+    dossiers_ignores=_DOSSIERS_IGNORES,
+    consigne=(
+        "Lis les sources et tests Java ainsi que la configuration du projet. "
+        "Les tests Java ne peuvent pas être exécutés automatiquement."
+    ),
+    testeur="aucun",
+)
+
+PHP = Langage(
+    nom="PHP",
+    extensions=(".php", ".phtml"),
+    dossiers_ignores=_DOSSIERS_IGNORES,
+    consigne=(
+        "Lis les sources et tests PHP ainsi que la configuration du projet. "
+        "Les tests PHP ne peuvent pas être exécutés automatiquement."
+    ),
+    testeur="aucun",
+)
+
+REGISTRE_LANGAGES = {
+    "python": PYTHON,
+    "javascript": JAVASCRIPT,
+    "java": JAVA,
+    "php": PHP,
+}
+EXTENSIONS_CODE = tuple(
+    extension
+    for langage in REGISTRE_LANGAGES.values()
+    for extension in langage.extensions
+)
 
 
 def detecter_langage(chemin: str | Path) -> Langage:

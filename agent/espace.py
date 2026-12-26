@@ -1,22 +1,15 @@
-"""Espace de travail de l'agent : une copie des fichiers, gardée en mémoire.
-
-L'agent ne touche jamais aux vrais fichiers de l'étudiant. Les tests sont lancés
-avec lancer_tests() de outils.py (Mouhamed), qui écrit tout dans un dossier
-temporaire et applique un délai maximum.
-"""
+"""Espace de travail isolé de l'agent et exécution contrôlée des tests."""
 
 import fnmatch
 import os
-import shutil
 import stat
-import sys
 import zipfile
 from io import BytesIO
 from pathlib import Path, PurePosixPath
 
 from agent import outils
 from agent.config import DELAI_TESTS
-from agent.langages import JAVASCRIPT, Langage, PYTHON
+from agent.langages import EXTENSIONS_CODE, Langage, PYTHON, REGISTRE_LANGAGES
 
 TAILLE_MAX_FICHIER = 100_000
 TAILLE_MAX_ARCHIVE = 200_000_000
@@ -25,7 +18,10 @@ NB_MAX_FICHIERS = 200
 TAILLE_MAX_PROJET = 1_500_000
 TAILLE_MAX_LECTURE_PROJET = 120_000
 SORTIE_MAX = 3000
-EXTENSIONS_CONTEXTE = {".cfg", ".ini", ".json", ".md", ".rst", ".toml", ".txt", ".yaml", ".yml"}
+EXTENSIONS_CONTEXTE = {
+    ".cfg", ".gradle", ".ini", ".json", ".kts", ".md", ".properties",
+    ".rst", ".toml", ".txt", ".xml", ".yaml", ".yml",
+}
 FICHIERS_CONTEXTE = {
     ".editorconfig",
     ".env.example",
@@ -40,10 +36,11 @@ FICHIERS_CONTEXTE = {
 }
 DOSSIERS_IGNORES = {
     ".git", ".idea", ".pytest_cache", ".venv", "__pycache__", "build",
-    "coverage", "dist", "node_modules", "target", "venv",
+    "coverage", "dist", "node_modules", "target", "venv", "vendor",
 }
 FICHIERS_IGNORES = {
-    "package-lock.json", "pnpm-lock.yaml", "poetry.lock", "uv.lock", "yarn.lock",
+    "composer.lock", "package-lock.json", "pnpm-lock.yaml", "poetry.lock",
+    "uv.lock", "yarn.lock",
 }
 
 
@@ -70,7 +67,11 @@ class Espace:
         racine = Path(dossier)
         fichiers = {}
         chemins = []
-        langages = (langage,) if langage is not None else (PYTHON, JAVASCRIPT)
+        langages = (
+            (langage,)
+            if langage is not None
+            else tuple(REGISTRE_LANGAGES.values())
+        )
         extensions = {
             extension for courant in langages for extension in courant.extensions
         }
@@ -84,7 +85,7 @@ class Espace:
             chemins.extend(
                 Path(dossier_courant) / nom
                 for nom in noms
-                if _fichier_pris_en_charge(nom, extensions, langage is None)
+                if _fichier_pris_en_charge(nom, extensions, True)
             )
 
         for chemin in sorted(chemins):
@@ -131,7 +132,7 @@ class Espace:
                 if any(partie.lower() in DOSSIERS_IGNORES for partie in nom.split("/")):
                     continue
                 if not _fichier_pris_en_charge(
-                    Path(nom).name, PYTHON.extensions + JAVASCRIPT.extensions, True
+                    Path(nom).name, EXTENSIONS_CODE, True
                 ):
                     continue
                 if Path(nom).name.lower() in FICHIERS_IGNORES:
@@ -163,11 +164,11 @@ class Espace:
                 fichiers[nom] = texte
 
         if not any(
-            Path(nom).suffix.lower() in PYTHON.extensions + JAVASCRIPT.extensions
+            Path(nom).suffix.lower() in EXTENSIONS_CODE
             for nom in fichiers
         ):
             raise ValueError(
-                "L'archive ne contient aucun fichier Python ou JavaScript pris en charge."
+                "L'archive ne contient aucun fichier de code pris en charge."
             )
         return cls(fichiers, langage=None)
 
@@ -204,11 +205,17 @@ class Espace:
         extensions_autorisees = (
             self.langage.extensions
             if self.langage is not None
-            else PYTHON.extensions + JAVASCRIPT.extensions
+            else EXTENSIONS_CODE
         )
         if Path(nom).suffix.lower() not in extensions_autorisees:
             extensions = ", ".join(extensions_autorisees)
-            nom_langage = self.langage.nom if self.langage else "Python ou JavaScript"
+            noms_langages = [
+                langage.nom for langage in REGISTRE_LANGAGES.values()
+            ]
+            tous_les_langages = (
+                ", ".join(noms_langages[:-1]) + " et " + noms_langages[-1]
+            )
+            nom_langage = self.langage.nom if self.langage else tous_les_langages
             raise ValueError(
                 f"Seules les extensions du langage {nom_langage} "
                 f"peuvent être écrites : {extensions}."
@@ -237,13 +244,13 @@ class Espace:
             if self.langage is not None
             else tuple(
                 langage
-                for langage in (PYTHON, JAVASCRIPT)
+                for langage in REGISTRE_LANGAGES.values()
                 if any(Path(nom).suffix.lower() in langage.extensions for nom in self.fichiers)
             )
         )
         resultats = []
         for langage in langages:
-            commande, erreur = self._commande_tests(langage)
+            commande, runtime, erreur = self._commande_tests(langage)
             if erreur:
                 resultats.append((False, erreur))
                 continue
@@ -251,6 +258,7 @@ class Espace:
                 self.fichiers,
                 commande=commande,
                 delai_secondes=DELAI_TESTS,
+                runtime=runtime,
             )
             texte = _en_texte(brut.get("stdout")) + _en_texte(brut.get("stderr"))
             if brut.get("delai_depasse"):
@@ -278,14 +286,14 @@ class Espace:
     def _commande_tests(self, langage):
         if langage.testeur == "pytest":
             return [
-                sys.executable,
+                "python",
                 "-m",
                 "pytest",
                 "-q",
                 "--tb=short",
                 "-p",
                 "no:cacheprovider",
-            ], None
+            ], "python", None
         if langage.testeur == "node":
             fichiers_tests = [
                 nom
@@ -296,14 +304,18 @@ class Espace:
                 )
             ]
             if not fichiers_tests:
-                return None, (
+                return (
+                    None,
+                    None,
                     "Aucun test JavaScript trouvé. Ajoute un fichier "
-                    "*.test.js utilisant node:test."
+                    "*.test.js utilisant node:test.",
                 )
-            node = shutil.which("node")
-            if node is None:
-                return None, "Node.js est requis pour exécuter les tests JavaScript."
-            return [node, "--test", *sorted(fichiers_tests)], None
+            return ["node", "--test", *sorted(fichiers_tests)], "node", None
+        if langage.testeur == "aucun":
+            return None, None, (
+                f"L'exécution automatique des tests {langage.nom} "
+                "n'est pas prise en charge."
+            )
         raise ValueError(f"Testeur inconnu : {langage.testeur}")
 
 

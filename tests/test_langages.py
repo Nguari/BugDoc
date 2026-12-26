@@ -1,6 +1,6 @@
 import pytest
 
-from agent.langages import JAVASCRIPT, PYTHON, detecter_langage
+from agent.langages import JAVA, JAVASCRIPT, PHP, PYTHON, detecter_langage
 from agent.prompts import construire_prompt_systeme
 
 
@@ -13,6 +13,12 @@ def test_detecter_langage_javascript():
     assert detecter_langage("module.js") is JAVASCRIPT
     assert detecter_langage("module.mjs") is JAVASCRIPT
     assert detecter_langage("module.cjs") is JAVASCRIPT
+
+
+def test_detecter_langage_java_et_php():
+    assert detecter_langage("src/Main.java") is JAVA
+    assert detecter_langage("src/index.php") is PHP
+    assert detecter_langage("templates/page.phtml") is PHP
 
 
 @pytest.mark.parametrize("chemin", ["module.ts", "module", ""])
@@ -39,10 +45,21 @@ def test_prompt_javascript_indique_node_test():
     assert "node_modules" in prompt
 
 
+@pytest.mark.parametrize(
+    ("langage", "nom"),
+    [(JAVA, "Java"), (PHP, "PHP")],
+)
+def test_prompt_indique_que_les_tests_ne_sont_pas_executables(langage, nom):
+    prompt = construire_prompt_systeme(langage)
+
+    assert nom in prompt
+    assert "ne peuvent pas être exécutés automatiquement" in prompt
+
+
 def test_prompt_projet_mixte_demande_de_lire_tout_le_projet():
     prompt = construire_prompt_systeme(None)
 
-    assert "bugs en Python et JavaScript" in prompt
+    assert "bugs en Python, JavaScript, Java et PHP" in prompt
     assert "lire_projet" in prompt
     assert "chaque fichier de code" in prompt
     assert "configuration" in prompt
