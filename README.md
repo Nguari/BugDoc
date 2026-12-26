@@ -1,6 +1,6 @@
 # BugDoc
 
-**Un agent IA qui trouve les bugs de ton code Python ou JavaScript, les corrige et le prouve par des tests.**
+**Un agent IA qui lit, analyse et corrige les projets Python, JavaScript, Java et PHP.**
 
 Projet réalisé pour le Hackathon Agents IA ISI 2026 (Tech Galsen avec l'AMEA).
 
@@ -10,10 +10,10 @@ Les étudiants en informatique perdent des heures sur un bug, faute d'encadremen
 
 ## Ce que fait BugDoc
 
-L'étudiant dépose un projet ZIP (ou un fichier Python/JavaScript seul). L'agent :
+L'étudiant dépose un projet ZIP (ou un fichier de code seul). L'agent :
 
 1. explore le projet et lit son code, ses tests et son contexte utile ;
-2. écrit des tests adaptés au langage (`pytest` ou `node:test`) ou utilise ceux qui existent ;
+2. écrit des tests adaptés aux langages pris en charge pour les tests (`pytest` ou `node:test`) ou utilise ceux qui existent ;
 3. lance les tests et lit les erreurs ;
 4. corrige le code, puis relance les tests pour vérifier ;
 5. explique le bug **en français, simplement**, avec un diff avant/après.
@@ -26,7 +26,7 @@ Ce n'est pas un enchaînement fixe d'étapes. Le modèle (Gemini) choisit lui-m�
 
 ### Ce qui le rend fiable
 
-**C'est le testeur du langage qui décide si la correction a réussi, pas l'IA.** Le statut « Corrigé » correspond au dernier lancement de `pytest` ou de `node:test`. Une IA peut se tromper avec assurance ; les tests, eux, le disent.
+**C'est le testeur du langage qui décide si la correction a réussi, pas l'IA.** Le statut « Corrigé » correspond au dernier lancement de `pytest` ou de `node:test`. Une IA peut se tromper avec assurance ; les tests, eux, le disent. Java et PHP sont lisibles et modifiables, mais leurs tests ne sont pas encore exécutés automatiquement.
 
 ## Fonctionnement
 
@@ -37,7 +37,7 @@ flowchart TD
     B <--> G["Gemini : choisit l'outil suivant"]
     B --> S["Espace de travail : copie des fichiers en mémoire"]
     S --> T["Outils : lire, écrire, lancer les tests"]
-    T --> P["pytest ou node --test dans un dossier temporaire, délai de 10 s"]
+    T --> P["pytest ou node --test en conteneur Docker sans réseau, délai de 10 s"]
     B --> R["Résultat : statut, diff, explication, déroulé"]
     R --> UI
 ```
@@ -58,16 +58,18 @@ Les outils que l'agent peut utiliser :
 - **Copie de travail** : l'agent ne touche jamais aux fichiers de l'étudiant. Il travaille sur une copie en mémoire.
 - **Validation humaine** : la correction est proposée, l'étudiant décide.
 - **Chemins interdits** : un chemin absolu ou contenant `..` est refusé.
-- **Délai maximum** : chaque exécution de tests est coupée au bout de 10 secondes (protection contre les boucles infinies).
+- **Sandbox Docker** : les tests tournent sans réseau, avec un système de fichiers en lecture seule, sans privilèges, et des limites mémoire, CPU et processus.
+- **Délai maximum** : chaque exécution de tests est coupée au bout de 10 secondes ; le conteneur est supprimé à l'expiration du délai.
 - **Limite d'étapes** : 30 appels d'outils au maximum par analyse.
 - **Pas de commande libre** : l'agent ne peut pas lancer de commande système, seulement le testeur du langage via notre outil.
 - **Limites de taille** : ZIP de 200 Mo et 100 000 entrées au plus ; dans une archive, fichiers utiles de 100 Ko au plus, 200 fichiers et 1,5 Mo de contenu décompressé. Un fichier seul est limité à 200 Ko.
 - **Archives filtrées** : dépendances, caches, fichiers binaires, secrets `.env` et fichiers de verrouillage ne sont pas chargés.
 - **Contexte de lecture** : `lire_projet` lit jusqu'à 120 Ko en une fois ; au-delà, l'agent peut lire les fichiers pertinents séparément.
+- **Dépendances des projets** : les images contiennent Python 3.11 avec pytest et Node.js 22 ; les dépendances propres aux projets ne sont pas installées dans le conteneur.
 
 ## Installation
 
-Prérequis : Python 3.10 ou plus, Git, et une clé API Gemini (gratuite sur [Google AI Studio](https://aistudio.google.com)). Node.js est également requis pour analyser et tester du JavaScript.
+Prérequis : Python 3.10 ou plus, Git, Docker Desktop (avec le moteur démarré) et une clé API Gemini (gratuite sur [Google AI Studio](https://aistudio.google.com)).
 
 ```bash
 git clone https://github.com/Nguari/BugDoc.git
@@ -90,6 +92,24 @@ Installer les dépendances :
 ```bash
 pip install -r requirements.txt
 ```
+
+Construire une fois les images des sandboxes Docker depuis la racine du dépôt :
+
+Windows PowerShell :
+
+```powershell
+docker build -f docker\python.Dockerfile -t bugdoc/python-sandbox:1 docker
+docker build -f docker\node.Dockerfile -t bugdoc/node-sandbox:1 docker
+```
+
+macOS / Linux :
+
+```bash
+docker build -f docker/python.Dockerfile -t bugdoc/python-sandbox:1 docker
+docker build -f docker/node.Dockerfile -t bugdoc/node-sandbox:1 docker
+```
+
+L'application refuse d'exécuter les tests si Docker ou l'image correspondante est indisponible ; elle ne bascule jamais sur l'exécution locale.
 
 ## Configuration
 
@@ -118,7 +138,9 @@ Le fichier `.env` est ignoré par Git : **ne jamais publier la clé**. Le nom du
 streamlit run app.py
 ```
 
-Une page s'ouvre dans le navigateur : déposer un projet `.zip` ou un fichier `.py`, `.js`, `.mjs` ou `.cjs`, cliquer sur « Analyser le fichier », puis consulter l'explication, les corrections et le déroulé de l'agent. Les archives peuvent contenir un projet mixte Python/JavaScript ainsi que ses tests, sa configuration et sa documentation.
+Une page s'ouvre dans le navigateur : déposer un projet `.zip` ou un fichier `.py`, `.js`, `.mjs`, `.cjs`, `.java`, `.php` ou `.phtml`, cliquer sur « Analyser le fichier », puis consulter l'explication, les corrections et le déroulé de l'agent. Les archives peuvent contenir un projet mixte Python/JavaScript/Java/PHP ainsi que ses tests, sa configuration et sa documentation.
+
+La section « Modéliser un système en diagramme UML » permet de choisir un diagramme de classes, de séquence, d'états ou entité-relation. Décris les acteurs, les données, les actions et leurs relations ; Gemini affiche le diagramme Mermaid et permet de télécharger son code `.mmd`. Tu peux aussi demander une modification du diagramme précédent. Cette fonction nécessite Gemini et n'est pas disponible en mode simulation.
 
 Par défaut, l'analyse réelle par Gemini est activée. Pour afficher les résultats de démonstration sans appeler l'IA, ajouter `BUGDOC_MODE_SIMULATION=true` au fichier `.env`.
 
@@ -159,7 +181,7 @@ _Ce tableau est à compléter avec les essais de l'équipe avant la présentatio
 
 ## Limites actuelles
 
-- **Python** et **JavaScript** sont pris en charge (`pytest` et le testeur intégré `node:test`).
+- **Python**, **JavaScript**, **Java** et **PHP** peuvent être lus et corrigés. L'exécution automatique des tests est disponible pour Python (`pytest`) et JavaScript (`node:test`) seulement.
 - Les tests écrits par l'IA peuvent être incomplets ou faux : c'est pourquoi l'étudiant relit toujours la correction et la liste des tests.
 - Le code s'exécute sur la machine, avec un délai maximum mais sans conteneur.
 - Le service gratuit de Gemini impose un quota de requêtes.

@@ -9,7 +9,7 @@ from google.genai import errors, types
 from agent.config import MAX_ETAPES, MODELE
 from agent.declarations import DECLARATIONS
 from agent.espace import Espace
-from agent.langages import JAVASCRIPT, Langage, PYTHON
+from agent.langages import Langage, PYTHON, REGISTRE_LANGAGES
 from agent.llm import client
 from agent.modeles import Etape, Resultat
 from agent.prompts import construire_prompt_systeme, PROMPT_UTILISATEUR
@@ -102,7 +102,11 @@ def corriger_code(
         if isinstance(dossier, dict)
         else Espace.depuis_dossier(dossier, langage=langage)
     )
-    langages = (langage,) if langage is not None else (PYTHON, JAVASCRIPT)
+    langages = (
+        (langage,)
+        if langage is not None
+        else tuple(REGISTRE_LANGAGES.values())
+    )
     extensions_code = {
         extension for courant in langages for extension in courant.extensions
     }
@@ -110,7 +114,11 @@ def corriger_code(
         Path(nom).suffix.lower() in extensions_code
         for nom in espace.fichiers
     ):
-        nom_langage = langage.nom if langage is not None else "Python ou JavaScript"
+        noms_langages = [courant.nom for courant in REGISTRE_LANGAGES.values()]
+        tous_les_langages = (
+            ", ".join(noms_langages[:-1]) + " et " + noms_langages[-1]
+        )
+        nom_langage = langage.nom if langage is not None else tous_les_langages
         return Resultat(
             False, f"Aucun fichier {nom_langage} trouvé dans ce projet."
         )

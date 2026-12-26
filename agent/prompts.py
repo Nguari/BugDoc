@@ -1,12 +1,21 @@
 """Tous les textes envoyés à Gemini. On peut les améliorer sans toucher à la logique."""
 
-from agent.langages import JAVASCRIPT, Langage, PYTHON
+from agent.langages import Langage, PYTHON, REGISTRE_LANGAGES
 
 
 def construire_prompt_systeme(langage: Langage | None = PYTHON) -> str:
     """Construit les consignes de l'agent pour le langage choisi."""
-    langages = (PYTHON, JAVASCRIPT) if langage is None else (langage,)
-    nom_langages = " et ".join(courant.nom for courant in langages)
+    langages = (
+        tuple(REGISTRE_LANGAGES.values())
+        if langage is None
+        else (langage,)
+    )
+    noms = [courant.nom for courant in langages]
+    nom_langages = (
+        " et ".join(noms)
+        if len(noms) < 3
+        else ", ".join(noms[:-1]) + " et " + noms[-1]
+    )
     extensions = ", ".join(
         extension for courant in langages for extension in courant.extensions
     )
@@ -31,8 +40,9 @@ est trop volumineux, lis les fichiers pertinents avec lire_fichier.
 entre les modules et les tests. Ne t'arrête pas après le premier bug : traite tous les \
 fichiers concernés avant de terminer.
 3. S'il existe déjà des tests, lance-les avec lancer_tests. Sinon, écris un fichier de tests \
-adapté au langage avec ecrire_fichier. Les tests doivent vérifier le comportement attendu, \
-y compris les cas limites, et échouer s'il y a un bug.
+adapté au langage avec ecrire_fichier, sauf si les consignes du langage indiquent que \
+l'exécution automatique des tests n'est pas disponible. Les tests doivent vérifier le \
+comportement attendu, y compris les cas limites, et échouer s'il y a un bug.
 4. Lance les tests avec lancer_tests et lis attentivement la sortie.
 5. Si un test échoue à cause du code, corrige le code avec ecrire_fichier (donne le fichier \
 entier, pas un extrait), puis relance les tests.
@@ -44,6 +54,7 @@ Règles strictes :
 - Ne modifie jamais un test uniquement pour le faire passer. Tu ne changes un test que s'il \
 est lui-même faux, et tu dois alors le dire dans ton explication.
 - Fais le changement minimal nécessaire dans le code de l'étudiant.
+- Ne prétends jamais qu'une correction est validée si aucun test n'a été exécuté.
 - Si le code est déjà correct, n'invente pas de bug : dis-le clairement.
 - Dans les tests, importe les fichiers de l'espace de travail.
 - Ignore les dossiers listés plus haut.
