@@ -2,6 +2,7 @@
 
 import fnmatch
 import os
+import re
 import stat
 import zipfile
 from io import BytesIO
@@ -43,6 +44,53 @@ FICHIERS_IGNORES = {
     "uv.lock", "yarn.lock",
 }
 
+# ---------------------------------------------------------------------------
+# Détection de secrets : les fichiers de configuration sont envoyés à Gemini,
+# on écarte ceux qui contiennent un mot de passe, un jeton ou une clé.
+# C'est une heuristique : elle a des faux positifs et des faux négatifs.
+# ---------------------------------------------------------------------------
+MOTS_FICHIERS_SENSIBLES = ("config", "settings", "secret", "credential", "password")
+SUFFIXES_MODELES = (".example", ".sample", ".dist", ".template")
+_SECRET_AVEC_GUILLEMETS = re.compile(
+    r"AIza[0-9A-Za-z_\-]{35}"
+    r"|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"
+    r"|[\"']?[\w\-]*(?:password|passwd|secret|token|api[_-]?key)[\"']?\s*[:=]\s*[\"'][^\"'\s]{6,}[\"']"
+    r"|define\(\s*[\"'][A-Z_]*(?:PASSWORD|SECRET|KEY|TOKEN)[A-Z_]*[\"']\s*,\s*[\"'][^\"']{6,}[\"']",
+    re.IGNORECASE,
+)
+_SECRET_SANS_GUILLEMETS = re.compile(
+    r"^\s*[\w.\-]*(?:password|passwd|secret|token|api[_-]?key)[\w.\-]*\s*[:=]\s*[^\s\"'#$%{][^\s#]{5,}\s*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def contient_un_secret(texte: str, fichier_de_code: bool = False) -> bool:
+    """Vrai si le texte ressemble à un mot de passe, un jeton ou une clé.
+
+    Les valeurs sans guillemets (``password=abc123``) ne sont cherchées que dans
+    les fichiers de configuration, pas dans le code (``password = input()``).
+    """
+    if _SECRET_AVEC_GUILLEMETS.search(texte):
+        return True
+    return not fichier_de_code and bool(_SECRET_SANS_GUILLEMETS.search(texte))
+
+
+def _secret_dans_fichier(nom: str, texte: str) -> bool:
+    """Vrai si ce fichier de configuration doit être écarté du contexte."""
+    chemin = Path(nom)
+    extension = chemin.suffix.lower()
+    bas = chemin.name.lower()
+    if extension in {".md", ".rst"} or bas.endswith(SUFFIXES_MODELES):
+        return False
+    sensible = (
+        extension in EXTENSIONS_CONTEXTE
+        or bas in FICHIERS_CONTEXTE
+        or any(mot in bas for mot in MOTS_FICHIERS_SENSIBLES)
+    )
+    if not sensible:
+        return False
+    return contient_un_secret(texte, fichier_de_code=extension in EXTENSIONS_CODE)
+
 
 def _en_texte(valeur):
     """subprocess peut renvoyer des octets quand le délai est dépassé."""
@@ -60,12 +108,15 @@ class Espace:
             for nom, contenu in (fichiers or {}).items()
         }
         self.langage = langage
+        # Fichiers de configuration écartés parce qu'ils contiennent un secret.
+        self.fichiers_ecartes: list[str] = []
 
     @classmethod
     def depuis_dossier(cls, dossier, langage: Langage | None = PYTHON):
         """Charge les fichiers du langage choisi ou le contexte d'un projet mixte."""
         racine = Path(dossier)
         fichiers = {}
+        ecartes = []
         chemins = []
         langages = (
             (langage,)
@@ -91,6 +142,8 @@ class Espace:
         for chemin in sorted(chemins):
             if len(fichiers) >= NB_MAX_FICHIERS:
                 break
+            if chemin.is_symlink():
+                continue  # un lien pourrait pointer vers un fichier hors du projet
             relatif = chemin.relative_to(racine)
             if chemin.stat().st_size > TAILLE_MAX_FICHIER:
                 continue
@@ -98,12 +151,17 @@ class Espace:
                 contenu = outils.lire_fichier(str(chemin))
             except UnicodeDecodeError:
                 continue
+            if _secret_dans_fichier(relatif.as_posix(), contenu):
+                ecartes.append(relatif.as_posix())
+                continue
             taille = len(contenu.encode("utf-8"))
             if total + taille > TAILLE_MAX_PROJET:
                 break
             fichiers[relatif.as_posix()] = contenu
             total += taille
-        return cls(fichiers, langage=langage)
+        espace = cls(fichiers, langage=langage)
+        espace.fichiers_ecartes = ecartes
+        return espace
 
     @classmethod
     def depuis_archive(cls, donnees: bytes):
@@ -114,6 +172,7 @@ class Espace:
                 f"{TAILLE_MAX_ARCHIVE // 1_000_000} Mo."
             )
         fichiers = {}
+        ecartes = []
         total = 0
         with zipfile.ZipFile(BytesIO(donnees)) as archive:
             entrees = archive.infolist()
@@ -155,6 +214,9 @@ class Espace:
                     texte = contenu.decode("utf-8-sig")
                 except UnicodeDecodeError:
                     continue
+                if _secret_dans_fichier(nom, texte):
+                    ecartes.append(nom)
+                    continue
                 total += len(contenu)
                 if total > TAILLE_MAX_PROJET:
                     raise ValueError(
@@ -170,7 +232,9 @@ class Espace:
             raise ValueError(
                 "L'archive ne contient aucun fichier de code pris en charge."
             )
-        return cls(fichiers, langage=None)
+        espace = cls(fichiers, langage=None)
+        espace.fichiers_ecartes = ecartes
+        return espace
 
     @staticmethod
     def _nom_valide(chemin):
@@ -222,6 +286,8 @@ class Espace:
             )
         if len(contenu) > TAILLE_MAX_FICHIER:
             raise ValueError("Fichier trop gros.")
+        if nom not in self.fichiers and len(self.fichiers) >= NB_MAX_FICHIERS:
+            raise ValueError("Trop de fichiers dans l'espace de travail.")
         self.fichiers[nom] = contenu
         return f"Fichier écrit : {nom}"
 
@@ -238,7 +304,17 @@ class Espace:
         )
 
     def lancer_tests(self):
-        """Lance les testeurs des langages présents et combine leurs résultats."""
+        """Lance les testeurs des langages présents et combine leurs résultats.
+
+        Le dictionnaire renvoyé contient :
+        - ``succes`` : tous les tests exécutés ont réussi ;
+        - ``verifiable`` : au moins un langage a pu être testé automatiquement
+          (faux pour un projet Java ou PHP seul : correction non vérifiable) ;
+        - ``sortie`` : le texte des résultats.
+
+        Lève ``outils.SandboxIndisponible`` si Docker ou l'image manque : ce
+        n'est pas un échec des tests, le code n'a pas été exécuté.
+        """
         langages = (
             (self.langage,)
             if self.langage is not None
@@ -248,11 +324,22 @@ class Espace:
                 if any(Path(nom).suffix.lower() in langage.extensions for nom in self.fichiers)
             )
         )
-        resultats = []
+        if not langages:
+            return {
+                "succes": False,
+                "verifiable": False,
+                "sortie": "Aucun fichier de code à tester.",
+            }
+
+        resultats = []  # (langage, succes, sortie) pour les langages testables
+        non_testes = []
         for langage in langages:
+            if langage.testeur == "aucun":
+                non_testes.append(langage.nom)
+                continue
             commande, runtime, erreur = self._commande_tests(langage)
             if erreur:
-                resultats.append((False, erreur))
+                resultats.append((langage, False, erreur))
                 continue
             brut = outils.lancer_tests(
                 self.fichiers,
@@ -260,6 +347,11 @@ class Espace:
                 delai_secondes=DELAI_TESTS,
                 runtime=runtime,
             )
+            if brut.get("sandbox_indisponible"):
+                raise outils.SandboxIndisponible(
+                    _en_texte(brut.get("stderr")).strip()
+                    or "Le sandbox Docker est indisponible."
+                )
             texte = _en_texte(brut.get("stdout")) + _en_texte(brut.get("stderr"))
             if brut.get("delai_depasse"):
                 texte += (
@@ -268,18 +360,29 @@ class Espace:
                 )
             if langage.testeur == "pytest" and brut.get("code_retour") == 5:
                 texte += "\n[Aucun test trouvé : écris un fichier test_*.py.]"
-            resultats.append((bool(brut.get("ok")), texte.strip()))
+            resultats.append((langage, bool(brut.get("ok")), texte.strip()))
 
         if not resultats:
-            return {"succes": False, "sortie": "Aucun fichier de code à tester."}
+            noms = ", ".join(non_testes)
+            return {
+                "succes": False,
+                "verifiable": False,
+                "sortie": (
+                    f"Tests automatiques indisponibles pour : {noms}. "
+                    "La correction ne peut pas être vérifiée."
+                ),
+            }
         texte = "\n\n".join(
             f"--- Tests {langage.nom} ---\n{sortie}"
-            for langage, (_, sortie) in zip(langages, resultats)
+            for langage, _, sortie in resultats
         )
+        if non_testes:
+            texte += f"\n\n[Non testés automatiquement : {', '.join(non_testes)}]"
         if len(texte) > SORTIE_MAX:
             texte = texte[:SORTIE_MAX] + "\n[...suite coupée...]"
         return {
-            "succes": all(succes for succes, _ in resultats),
+            "succes": all(succes for _, succes, _ in resultats),
+            "verifiable": True,
             "sortie": texte.strip(),
         }
 

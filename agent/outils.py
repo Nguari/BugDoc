@@ -16,6 +16,21 @@ SANDBOXES_DOCKER = {
     },
 }
 
+# Secondes accordées en plus au démarrage du conteneur : le délai des tests ne
+# doit pas être consommé par le lancement de Docker (lent au premier appel).
+MARGE_DEMARRAGE = 8.0
+
+# Utilisateur non-root imposé au conteneur. Mettre None pour garder celui de
+# l'image (qui doit alors déclarer une instruction USER dans son Dockerfile).
+UTILISATEUR_SANDBOX = "10001:10001"
+
+
+class SandboxIndisponible(RuntimeError):
+    """Docker ou l'image de test n'est pas disponible.
+
+    Ce n'est pas un échec des tests : le code de l'étudiant n'a pas été exécuté.
+    """
+
 
 def lire_fichier(chemin: str, encodage: str = "utf-8") -> str:
     """Lit et retourne le contenu texte d'un fichier."""
@@ -39,9 +54,13 @@ def lancer_tests(
     Écrit les fichiers dans un dossier temporaire monté en lecture seule et exécute
     le testeur dans un conteneur Docker sans réseau, avec des limites de ressources.
 
+    Si Docker ou l'image est indisponible, le dictionnaire renvoyé contient
+    ``"sandbox_indisponible": True`` : les tests n'ont pas été exécutés.
+
     :param fichiers_tests: mapping {nom_relatif: contenu}
     :param commande: commande à lancer dans le conteneur
-    :param delai_secondes: délai maximum en secondes
+    :param delai_secondes: délai maximum des tests, en secondes (le démarrage du
+        conteneur dispose d'une marge supplémentaire, MARGE_DEMARRAGE)
     :param runtime: image de sandbox ("python" ou "node")
     """
     if runtime not in SANDBOXES_DOCKER:
@@ -55,6 +74,7 @@ def lancer_tests(
             "ok": False,
             "code_retour": None,
             "delai_depasse": False,
+            "sandbox_indisponible": True,
             "stdout": "",
             "stderr": (
                 "Docker est requis pour exécuter les tests. "
@@ -76,6 +96,7 @@ def lancer_tests(
             "ok": False,
             "code_retour": None,
             "delai_depasse": False,
+            "sandbox_indisponible": True,
             "stdout": _texte(exc.stdout),
             "stderr": _texte(exc.stderr)
             or "Délai dépassé lors de la vérification de l'image Docker.",
@@ -87,6 +108,7 @@ def lancer_tests(
             "ok": False,
             "code_retour": verification_image.returncode,
             "delai_depasse": False,
+            "sandbox_indisponible": True,
             "stdout": verification_image.stdout,
             "stderr": (
                 f"Image Docker {image} indisponible. Vérifie que Docker est démarré "
@@ -112,12 +134,15 @@ def lancer_tests(
             cible = racine.joinpath(*parties.parts)
             cible.parent.mkdir(parents=True, exist_ok=True)
             cible.write_text(contenu, encoding="utf-8")
+        _rendre_lisible(racine)
 
         nom_conteneur = f"bugdoc-tests-{uuid.uuid4().hex}"
         commande_docker = [
             docker,
             "run",
             "--rm",
+            "--pull",
+            "never",
             "--name",
             nom_conteneur,
             "--network",
@@ -127,6 +152,7 @@ def lancer_tests(
             "ALL",
             "--security-opt",
             "no-new-privileges",
+            *(["--user", UTILISATEUR_SANDBOX] if UTILISATEUR_SANDBOX else []),
             "--memory",
             "512m",
             "--memory-swap",
@@ -153,7 +179,7 @@ def lancer_tests(
                 commande_docker,
                 capture_output=True,
                 text=True,
-                timeout=delai_secondes,
+                timeout=delai_secondes + MARGE_DEMARRAGE,
             )
             return {
                 "ok": resultat.returncode == 0,
@@ -187,6 +213,19 @@ def lancer_tests(
                 "stdout": sortie,
                 "stderr": erreur,
             }
+
+
+def _rendre_lisible(racine: Path) -> None:
+    """Dossiers en 755 et fichiers en 644.
+
+    L'utilisateur du conteneur n'est pas celui de l'hôte : sous Linux, un dossier
+    temporaire en 700 serait illisible (« permission denied »).
+    """
+    for chemin in [racine, *racine.rglob("*")]:
+        try:
+            chemin.chmod(0o755 if chemin.is_dir() else 0o644)
+        except OSError:
+            pass
 
 
 def _texte(valeur: str | bytes | None) -> str:

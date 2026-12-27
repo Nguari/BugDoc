@@ -16,6 +16,12 @@ _DOSSIERS_IGNORES = frozenset({
     "vendor",
 })
 
+# Le sandbox n'a pas de réseau : aucune dépendance ne peut y être installée.
+_AVERTISSEMENT_DEPENDANCES = (
+    " Les tests s'exécutent sans accès réseau : seule la bibliothèque standard "
+    "est disponible, aucune dépendance externe ne peut être installée."
+)
+
 
 @dataclass(frozen=True)
 class Langage:
@@ -34,6 +40,7 @@ PYTHON = Langage(
     consigne=(
         "Écris les tests avec pytest dans des fichiers test_*.py et importe "
         "les modules de l'espace de travail."
+        + _AVERTISSEMENT_DEPENDANCES
     ),
     testeur="pytest",
     motifs_tests=("test_*.py",),
@@ -46,7 +53,10 @@ JAVASCRIPT = Langage(
     consigne=(
         "Écris les tests avec le module intégré node:test dans des fichiers "
         "*.test.js, *.test.mjs ou *.test.cjs, puis importe les modules de "
-        "l'espace de travail."
+        "l'espace de travail. Utilise CommonJS (require, module.exports), sauf "
+        "si package.json contient \"type\": \"module\" ou si le fichier a "
+        "l'extension .mjs."
+        + _AVERTISSEMENT_DEPENDANCES
     ),
     testeur="node",
     motifs_tests=(
