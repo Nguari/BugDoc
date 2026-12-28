@@ -77,3 +77,70 @@ if nombre % 2 == 0:
 ```
 
 **Résultat attendu :** 2 pour « Python », 4 pour « algorithme », 3 pour « Bonjour ».
+
+Corrections des cinq fichiers JavaScript
+
+## addition.js
+
+Erreur : la fonction soustrait les nombres au lieu de les additionner.
+
+Correction :
+```js
+function addition(a, b) {
+  return a + b;
+}
+```
+Résultat attendu pour `addition(5, 3)` : `8`.
+
+## maximum.js
+
+Erreur : la fonction renvoie le plus petit nombre.
+
+Correction :
+```js
+function maximum(a, b) {
+  if (a > b) return a;
+  return b;
+}
+```
+Résultat attendu pour `maximum(4, 9)` : `9`.
+
+## est_pair.js
+
+Erreur : le reste est comparé à 1, ce qui teste si le nombre est impair pour les entiers positifs.
+
+Correction :
+```js
+function estPair(n) {
+  return n % 2 === 0;
+}
+```
+Résultat attendu pour `estPair(4)` : `true`.
+
+## palindrome.js
+
+Erreur : `join(',')` ajoute des virgules entre les lettres du mot inversé.
+
+Correction :
+```js
+function palindrome(mot) {
+  return mot === mot.split('').reverse().join('');
+}
+```
+Résultat attendu pour `palindrome('radar')` : `true`.
+
+## compter_voyelles.js
+
+Erreur : `return total + 1` ajoute une voyelle de trop au résultat.
+
+Correction :
+```js
+function compterVoyelles(texte) {
+  let total = 0;
+  for (const lettre of texte.toLowerCase()) {
+    if ('aeiou'.includes(lettre)) total++;
+  }
+  return total;
+}
+```
+Résultat attendu pour `compterVoyelles('bonjour')` : `3`.
